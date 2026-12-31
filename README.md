@@ -7,7 +7,7 @@ Du gibst eine Fehlermeldung in ein GitHub-Formular ein und bekommst einen getest
 1. **Eingabe:** Im Repository unter *Issues > New issue* das Formular „Fehlermeldung automatisch beheben“ ausfüllen.
 2. **Reproduzieren und beheben:** Claude schreibt einen Test, der den Fehler nachstellt, und behebt die Ursache.
 3. **Unabhängig testen:** Eine frische Umgebung ohne Claude prüft, dass der neue Test ohne Fix fehlschlägt und mit Fix alle Tests bestehen.
-4. **Freigabe:** Du bekommst einen Pull Request mit Ursache, Lösung und Testergebnis. Mit *Approve* gibst du ihn frei.
+4. **Freigabe:** Du bekommst einen Pull Request mit Ursache, Lösung und Testergebnis. Mit *Approve* gibst du ihn frei. Du kannst ihn auch direkt mergen, dann entfällt der erneute Testlauf in Schritt 5.
 5. **Auslieferung:** Die Tests laufen noch einmal gegen den aktuellen Stand. Danach wird der Fix gemergt und das Issue geschlossen.
 
 Klappt ein Schritt nicht, steht der Grund als Kommentar im Issue. Für einen neuen Versuch die Beschreibung ergänzen, dann das Label `bugfix-pipeline` entfernen und wieder setzen.

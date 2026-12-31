@@ -15,13 +15,13 @@ git commit -q -m "$title" -m "Refs #$ISSUE"
 git push -q --force origin "$BRANCH"
 
 {
-  echo "Automatischer Fix zu #$ISSUE."
+  echo "Automatischer Fix. Closes #$ISSUE"
   printf '\n## Ursache\n\n'; jq -r .ursache "$OUT/bericht.json"
   printf '\n## Lösung\n\n'; jq -r .loesung "$OUT/bericht.json"
   printf '\n## Worauf achten\n\n'; jq -r .risiken "$OUT/bericht.json"
   printf '\n## Tests\n\n'; cat "$OUT/pruefung.md"
   printf '\n## Freigabe\n\n'
-  echo "Unter **Files changed** auf **Review changes** gehen und **Approve** wählen. Danach laufen die Tests noch einmal, und der Fix wird automatisch gemergt. Zum Ablehnen diesen Pull Request schließen."
+  echo "Unter **Files changed** auf **Review changes** gehen und **Approve** wählen. Danach laufen die Tests noch einmal, und der Fix wird automatisch gemergt. Alternativ direkt auf **Merge pull request** klicken, dann ohne den erneuten Testlauf. Zum Ablehnen diesen Pull Request schließen."
 } > "$OUT/pr.md"
 
 url="$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty')"
