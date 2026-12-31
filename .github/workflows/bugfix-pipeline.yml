@@ -1,0 +1,155 @@
+name: Bugfix-Pipeline
+
+# Start: Issue über das Formular "Fehlermeldung automatisch beheben" anlegen.
+# Neustart: Label "bugfix-pipeline" entfernen und wieder setzen.
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  group: bugfix-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    name: Reproduzieren und beheben
+    if: github.event.label.name == 'bugfix-pipeline' && github.event.issue.state == 'open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      base_sha: ${{ steps.base.outputs.sha }}
+    steps:
+      - name: Berechtigung prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.event.sender.login }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bugfix"
+          role="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)"
+          case "$role" in
+            admin|write) ;;
+            *) echo "Nur Personen mit Schreibrecht dürfen die Pipeline starten. Zum Starten setzt eine solche Person das Label neu." > "$RUNNER_TEMP/bugfix/grund.md"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Ausgangslage prüfen
+        run: bash .github/bugfix-pipeline/prepare.sh "$RUNNER_TEMP/bugfix"
+      - name: Claude Code installieren
+        run: npm install -g @anthropic-ai/claude-code@2.1.358
+      - name: Fix erstellen
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/fehlermeldung.txt"
+          unset TITLE BODY
+          bash .github/bugfix-pipeline/fix.sh "$RUNNER_TEMP/fehlermeldung.txt" "$RUNNER_TEMP/bugfix"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fix
+          path: |
+            ${{ runner.temp }}/bugfix/fix.patch
+            ${{ runner.temp }}/bugfix/bericht.json
+            ${{ runner.temp }}/bugfix/grund.md
+          if-no-files-found: ignore
+
+  verify:
+    name: Unabhängig testen
+    needs: fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.fix.outputs.base_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: fix
+          path: ${{ runner.temp }}/bugfix
+      - name: Rot-Grün-Prüfung
+        run: bash .github/bugfix-pipeline/verify.sh "$RUNNER_TEMP/bugfix"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pruefung
+          path: |
+            ${{ runner.temp }}/bugfix/pruefung.md
+            ${{ runner.temp }}/bugfix/grund.md
+            ${{ runner.temp }}/bugfix/*.log
+          if-no-files-found: ignore
+
+  pull-request:
+    name: Zur Freigabe vorlegen
+    needs: [fix, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.fix.outputs.base_sha }}
+      # Den Fix aus dem Fix-Job nehmen, nicht aus dem Job, der fremden Code ausgeführt hat.
+      - uses: actions/download-artifact@v8
+        with:
+          name: pruefung
+          path: ${{ runner.temp }}/bugfix
+      - uses: actions/download-artifact@v8
+        with:
+          name: fix
+          path: ${{ runner.temp }}/bugfix
+      - name: Pull Request öffnen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: bash .github/bugfix-pipeline/open-pr.sh "$RUNNER_TEMP/bugfix"
+
+  melden:
+    name: Abbruch melden
+    needs: [fix, verify, pull-request]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: "{fix,pruefung}"
+          merge-multiple: true
+          path: ${{ runner.temp }}/bugfix
+      - name: Grund ins Issue schreiben
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          f="$RUNNER_TEMP/kommentar.md"
+          {
+            echo "Es gibt noch keinen freigabefähigen Fix."
+            echo
+            cat "$RUNNER_TEMP/bugfix/grund.md" 2>/dev/null || echo "Ein technischer Schritt ist fehlgeschlagen."
+            echo
+            echo "[Protokoll ansehen]($RUN_URL). Für einen neuen Versuch die Beschreibung oben ergänzen, dann das Label \`bugfix-pipeline\` entfernen und wieder setzen."
+          } > "$f"
+          gh issue comment "$ISSUE" --body-file "$f"

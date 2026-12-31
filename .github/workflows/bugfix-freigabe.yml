@@ -1,0 +1,81 @@
+name: Bugfix-Freigabe
+
+# Ein "Approve" auf einem Pull Request der Pipeline testet den Fix gegen den
+# aktuellen Zielbranch und merged ihn danach.
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+concurrency:
+  group: freigabe-${{ github.event.pull_request.number }}
+
+jobs:
+  test:
+    name: Freigabe prüfen und erneut testen
+    if: >-
+      github.event.review.state == 'approved' &&
+      github.event.pull_request.state == 'open' &&
+      startsWith(github.event.pull_request.head.ref, 'bugfix/issue-') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      github.event.review.commit_id == github.event.pull_request.head.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Berechtigung prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.event.review.user.login }}
+        run: |
+          role="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)"
+          case "$role" in admin|write) ;; *) echo "Keine Freigabeberechtigung"; exit 1 ;; esac
+      # Standard-Ref dieses Events: Fix, zusammengeführt mit dem aktuellen Zielbranch.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Alle Tests ausführen
+        run: bash .github/bugfix-pipeline/prepare.sh "$RUNNER_TEMP/bugfix"
+
+  merge:
+    name: Fix ausliefern
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      REVIEWER: ${{ github.event.review.user.login }}
+    steps:
+      - name: Mergen und Issue schließen
+        run: |
+          gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          issue="${HEAD_REF#bugfix/issue-}"
+          gh issue comment "$issue" --body "Getestet, von $REVIEWER freigegeben und mit #$PR gemergt."
+          gh issue close "$issue"
+
+  melden:
+    name: Fehlschlag melden
+    needs: [test, merge]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: gh pr comment "$PR" --body "Der Fix wurde nicht gemergt, weil die erneute Prüfung oder der Merge fehlgeschlagen ist. [Protokoll ansehen]($RUN_URL)"
